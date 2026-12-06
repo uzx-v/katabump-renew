@@ -2,7 +2,7 @@ name: Katabump Auto Renew
 
 on:
   schedule:
-  - cron: '30 22 */3 * *'  # 每天 UTC 22:30 (北京时间 6:30点) 运行,根据服务到期时间自行修改
+  - cron: '30 22 * * *'  # 每天 UTC 22:30 (北京时间 6:30点) 运行,根据服务到期时间自行修改
   workflow_dispatch: # 允许手动触发
 
 jobs:
@@ -11,7 +11,7 @@ jobs:
     permissions:
       contents: write
       actions: write
-    
+
     steps:
     - uses: actions/checkout@v6
     - name: ⚙ 设置 Python
@@ -37,11 +37,33 @@ jobs:
       env:
         KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
         KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
+      run: |
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+          python3 app.py 2>&1 | tee renew.log
+
+    # 通知: app.py 不再发 TG (上面没传 TG token), 由 workflow 看日志决定
+    # 只在两种情况发消息: 续期成功 / 登录失败, 其他一律静默
+    - name: 📩 通知 (只发续期成功/登录失败)
+      if: always()
+      env:
         TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
       run: |
-        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
-          python3 app.py
+        if [ ! -f renew.log ]; then
+          echo "无 renew.log, 不发通知"
+          exit 0
+        fi
+        if grep -q "登录失败" renew.log; then
+          MSG="❌ 登录失败"
+        elif grep "页面提示" renew.log | grep -qiE "renewed|success|extended"; then
+          MSG="✅ 续期成功"
+        else
+          echo "未到时间或结果不明确, 不发通知"
+          exit 0
+        fi
+        TEXT=$(printf '🇫🇷 katabump 续期通知\n\n%s\n⏱️ %s' "$MSG" "$(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')")
+        curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+          -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${TEXT}"
 
     # 更新时间到time.txt,避免90天未更新导致工作流暂停
     - name: 🕒 更新运行时间
@@ -56,7 +78,7 @@ jobs:
           git commit -m "⏱️ Auto Update by Github Actions $(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')"
           git push origin main
         fi
-        
+
     - name: 🧹 清理旧的工作流运行记录
       if: always()
       env:
